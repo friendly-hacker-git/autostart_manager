@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+# Made with Open Code (AI) for the world
+"""Launcher for the Autostart Manager."""
+
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+from autostart_manager.app import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

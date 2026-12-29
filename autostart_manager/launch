@@ -1,0 +1,621 @@
+#!/usr/bin/env python3
+# Made with Open Code (AI) for the world
+"""Launch helper of the Autostart Manager (start modes for GUI apps).
+
+Desktop (XDG) entries created by the Autostart Manager can start a GUI
+application in one of three modes. This helper implements them:
+
+    --mode normal      Start the application exactly as always.
+    --mode minimized   Start the app out of sight - the way Windows
+                       treats "start minimized": a window IS created,
+                       but it goes straight to the taskbar/dock. How:
+                       1. apps with their OWN start-hidden flag
+                          (KNOWN_HIDDEN_FLAGS, e.g. 'rustdesk --tray')
+                          get that flag appended - and the enforcer
+                          below STILL watches, so a flag that the app
+                          ignores at autostart cannot open a window.
+                       2. ENFORCED WINDOW BEHAVIOUR (new, 1.6.0): on
+                          KDE (KWin, X11 AND Wayland) the helper loads
+                          a tiny window-manager script over D-Bus that
+                          minimizes every window of the app right when
+                          it appears - no external tool needed.
+                       3. other desktops: xdotool / wmctrl (X11) or
+                          kdotool (KDE Wayland), when installed.
+    --mode headless    The application runs WITHOUT showing any window:
+                       inside a virtual X server (xvfb-run) when Xvfb
+                       is installed - the program itself runs completely
+                       normal, only its windows land on an invisible
+                       display. Without Xvfb: the app's own start-hidden
+                       flag, then the minimized enforcer ("at least out
+                       of sight"), then a normal start with a hint.
+
+These modes ONLY apply to entries the AUTOSTART MANAGER starts - a
+manual start of the same application by the user is never touched
+(the watcher stops after one minute and unloads itself).
+
+The helper is deliberately dependency free (Python 3 standard library
+only); KWin scripting is used through gdbus/qdbus/dbus-send, and
+xdotool/wmctrl/Xvfb are used when present and gracefully skipped when
+not.
+"""
+
+import argparse
+import atexit
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+WATCH_SECONDS_MINIMIZED = 60
+POLL_INTERVAL = 0.5
+
+# Applications that ship their OWN "start hidden" command line flag.
+# For those, minimized mode prefers the flag - it works on every
+# display server (X11 AND Wayland) and even inside Flatpak/Snap
+# sandboxes. The enforcer still runs alongside (belt and braces):
+# if the app ignores its own flag at autostart, the window gets
+# minimized anyway. Lower-case keys; matched against the program
+# basename and the Flatpak/Snap app id.
+KNOWN_HIDDEN_FLAGS = {
+    "rustdesk": "--tray",
+    "com.rustdesk.rustdesk": "--tray",
+    "signal": "--start-in-tray",
+    "signal-desktop": "--start-in-tray",
+    "org.signal.signal": "--start-in-tray",
+    "telegram-desktop": "-startintray",
+    "org.telegram.desktop": "-startintray",
+    "nextcloud": "--background",
+    "nextcloud-desktop": "--background",
+    "com.nextcloud.desktopclientsync": "--background",
+}
+
+KWIN_PLUGIN_PREFIX = "autostart-manager-launch"
+
+
+def log(message):
+    """ stderr only - never a window, never stdout pollution. """
+    sys.stderr.write("[autostart-launcher] %s\n" % message)
+
+
+def have(binary):
+    return shutil.which(binary) is not None
+
+
+# --------------------------------------------------------------------------
+#  What the app is called: program name, Flatpak/Snap app id
+# --------------------------------------------------------------------------
+def _app_keys(argv):
+    """Keys an app can be recognized by: program basename plus the
+    Flatpak/Snap app id (the window of a sandboxed app never belongs to
+    the 'flatpak' process, so the app id is the interesting part)."""
+    keys = set()
+    if not argv:
+        return keys
+    head = os.path.basename(str(argv[0])).lower()
+    keys.add(head)
+    args = [str(part) for part in argv[1:]]
+    for launcher in ("flatpak", "snap"):
+        if head == launcher and "run" in args:
+            for token in args[args.index("run") + 1:]:
+                if not token.startswith("-") and not token.startswith("@@"):
+                    keys.add(token.lower())
+                    # com.rustdesk.RustDesk -> rustdesk: sandboxes report
+                    # the window class in different shapes, so both the
+                    # full id and its last segment become keys.
+                    last = token.rsplit(".", 1)[-1].lower()
+                    if last:
+                        keys.add(last)
+                    break
+    return keys
+
+
+def _class_keys(argv):
+    """Everything a window CLASS could look like for this app:
+    executable name, executable name without trailing version digits
+    ('systemsettings5' -> 'systemsettings') and the Flatpak/Snap ids.
+    KWin reports e.g. 'org.kde.dolphin' as the resource class; the
+    match in the script checks 'equals key' OR 'ends with .key', so
+    the plain basename ('dolphin') is enough."""
+    keys = set()
+    for key in _app_keys(argv):
+        keys.add(key)
+        stripped = key.rstrip("0123456789")
+        if stripped:
+            keys.add(stripped)
+    return {key for key in keys if len(key) >= 3}
+
+
+def _native_hidden_flag(argv):
+    """Returns the app's own start-hidden flag when it has one (and the
+    user did not already pass it manually)."""
+    for key in _app_keys(argv):
+        flag = KNOWN_HIDDEN_FLAGS.get(key)
+        if flag and flag not in [str(part) for part in argv[1:]]:
+            return flag
+    return None
+
+
+def _argv_with_native_flag(argv):
+    """argv plus the app's own start-hidden flag, when it has one."""
+    flag = _native_hidden_flag(argv)
+    if flag:
+        return list(argv) + [flag]
+    return list(argv)
+
+
+# --------------------------------------------------------------------------
+#  D-Bus (for the KWin window enforcer)
+# --------------------------------------------------------------------------
+def _dbus_tool():
+    """The first available D-Bus command line tool."""
+    for binary in ("gdbus", "qdbus6", "qdbus"):
+        if have(binary):
+            return binary
+    if have("dbus-send"):
+        return "dbus-send"
+    return None
+
+
+def _run(command, timeout=10):
+    try:
+        out = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out
+
+
+def _kwin_available():
+    """True when a session bus with a running KWin is reachable - the
+    window enforcer can work then (KDE, X11 and Wayland alike)."""
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        runtime = os.environ.get("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+        if not os.path.exists(os.path.join(runtime, "bus")):
+            return False
+    tool = _dbus_tool()
+    if tool is None:
+        return False
+    if tool == "gdbus":
+        out = _run([
+            "gdbus", "call", "--session", "--dest", "org.freedesktop.DBus",
+            "--object-path", "/org/freedesktop/DBus",
+            "--method", "org.freedesktop.DBus.NameHasOwner", "org.kde.KWin",
+        ], timeout=5)
+    elif tool == "dbus-send":
+        out = _run([
+            "dbus-send", "--session", "--print-reply=literal",
+            "--dest=org.freedesktop.DBus", "/",
+            "org.freedesktop.DBus.NameHasOwner", "string:org.kde.KWin",
+        ], timeout=5)
+    else:
+        out = _run([tool, "org.freedesktop.DBus", "/",
+                    "org.freedesktop.DBus.NameHasOwner", "org.kde.KWin"], timeout=5)
+    if out is None or out.returncode != 0:
+        return False
+    text = (out.stdout or "").strip().lower()
+    return "true" in text or text.endswith("1")
+
+
+def _kwin_scripting_call(method, typed_args):
+    """Calls org.kde.kwin.Scripting.<method> on /Scripting with typed
+    arguments. typed_args = [(value, dbus-signature), ...] - gdbus and
+    qdbus take plain values, dbus-send needs the signatures."""
+    tool = _dbus_tool()
+    if tool is None:
+        return False, ""
+    plain = [str(value) for value, _signature in typed_args]
+    if tool == "gdbus":
+        command = ["gdbus", "call", "--session", "--dest", "org.kde.KWin",
+                   "--object-path", "/Scripting",
+                   "--method", "org.kde.kwin.Scripting." + method, *plain]
+    elif tool == "dbus-send":
+        command = [
+            "dbus-send", "--session", "--print-reply=literal",
+            "--dest=org.kde.KWin", "/Scripting",
+            "org.kde.kwin.Scripting." + method,
+        ]
+        for value, signature in typed_args:
+            command.append("%s:%s" % (signature, value))
+    else:
+        command = [tool, "org.kde.KWin", "/Scripting",
+                   "org.kde.kwin.Scripting." + method, *plain]
+    out = _run(command)
+    if out is None:
+        return False, ""
+    return out.returncode == 0, out.stdout or ""
+
+
+def _kwin_script_object_call(script_id, method):
+    """Calls org.kde.kwin.Script.<method> on /Scripting/Script<id>."""
+    tool = _dbus_tool()
+    if tool is None:
+        return False
+    path = "/Scripting/Script%d" % script_id
+    if tool == "gdbus":
+        command = ["gdbus", "call", "--session", "--dest", "org.kde.KWin",
+                   "--object-path", path, "--method", "org.kde.kwin.Script." + method]
+    elif tool == "dbus-send":
+        command = ["dbus-send", "--session", "--print-reply=literal",
+                   "--dest=org.kde.KWin", path, "org.kde.kwin.Script." + method]
+    else:
+        command = [tool, "org.kde.KWin", path, "org.kde.kwin.Script." + method]
+    out = _run(command)
+    return out is not None and out.returncode == 0
+
+
+# The window enforcer script. It runs INSIDE KWin: it minimizes every
+# window that belongs to the started app - windows that already exist
+# AND every window that appears later (windowAdded). Matching happens
+# by process id (normal apps) or by window class (sandboxed apps:
+# Flatpak/Snap windows never carry the launcher's pid).
+_KWIN_SCRIPT_TEMPLATE = """
+var pids = [%(pids)s];
+var keys = [%(keys)s];
+function matchesPid(w) {
+    for (var i = 0; i < pids.length; i++) { if (w.pid == pids[i]) return true; }
+    return false;
+}
+function endsWithDot(text, k) {
+    if (text.length < k.length + 1) return false;
+    return text.substr(text.length - k.length - 1) === "." + k;
+}
+function matchesClass(w) {
+    var rc = ("" + w.resourceClass).toLowerCase();
+    var rn = ("" + w.resourceName).toLowerCase();
+    for (var i = 0; i < keys.length; i++) {
+        var k = keys[i];
+        if (rc === k || endsWithDot(rc, k)) return true;
+        if (rn === k || endsWithDot(rn, k)) return true;
+    }
+    return false;
+}
+function minimizeIfOurs(w) {
+    try { if (matchesPid(w) || matchesClass(w)) { w.minimized = true; } } catch (e) {}
+}
+var wins = (typeof workspace.windowList === "function") ? workspace.windowList() : workspace.clientList();
+for (var i = 0; i < wins.length; i++) { minimizeIfOurs(wins[i]); }
+if (typeof workspace.windowAdded !== "undefined") { workspace.windowAdded.connect(minimizeIfOurs); }
+if (typeof workspace.clientAdded !== "undefined") { workspace.clientAdded.connect(minimizeIfOurs); }
+"""
+
+
+def _kwin_script_source(pids, keys):
+    pid_list = ", ".join(str(int(pid)) for pid in sorted(pids))
+    key_list = ", ".join(json.dumps(key) for key in sorted(keys))
+    return _KWIN_SCRIPT_TEMPLATE % {"pids": pid_list, "keys": key_list}
+
+
+class KWinEnforcer(object):
+    """Loads a KWin script that minimizes the app's windows - the
+    'enforced window behaviour' (new, 1.6.0). Works on KDE sessions
+    (X11 and Wayland) without any external tool. unusable_reason says
+    why the session does not offer it (non-KDE desktop, no bus)."""
+
+    def __init__(self):
+        self.plugin = "%s-%d" % (KWIN_PLUGIN_PREFIX, os.getpid())
+        self.script_id = None
+        self.temp_path = None
+        self.unusable_reason = None
+        self._loaded = None
+
+    def start(self, pids, keys):
+        if not pids and not keys:
+            self.unusable_reason = "nothing to watch"
+            return False
+        if not _kwin_available():
+            self.unusable_reason = "no KDE (KWin) session on this display"
+            return False
+        return self.update(pids, keys)
+
+    def update(self, pids, keys):
+        """(Re)loads the script when the process set changed - children
+        that appear later are caught as well."""
+        if self.unusable_reason:
+            return False
+        signature = (tuple(sorted(pids)), tuple(sorted(keys)))
+        if self._loaded == signature and self.script_id is not None:
+            return True
+        self.stop()
+        source = _kwin_script_source(pids, keys)
+        handle, self.temp_path = tempfile.mkstemp(prefix="am-launch-", suffix=".js")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as writer:
+                writer.write(source)
+            ok, out = _kwin_scripting_call(
+                "loadScript", [(self.temp_path, "string"), (self.plugin, "string")])
+            if not ok:
+                self.unusable_reason = "KWin did not accept the window script"
+                return False
+            try:
+                self.script_id = int(
+                    str(out).strip().strip("()").split(",")[0].strip())
+            except (IndexError, ValueError):
+                self.unusable_reason = "KWin returned no script id"
+                return False
+            if not _kwin_script_object_call(self.script_id, "run"):
+                self.unusable_reason = "KWin could not run the window script"
+                return False
+            self._loaded = signature
+            return True
+        finally:
+            if self.temp_path and self._loaded is None:
+                try:
+                    os.unlink(self.temp_path)
+                except OSError:
+                    pass
+                self.temp_path = None
+
+    def stop(self):
+        if self.temp_path:
+            try:
+                os.unlink(self.temp_path)
+            except OSError:
+                pass
+            self.temp_path = None
+        if self.script_id is not None:
+            _kwin_script_object_call(self.script_id, "stop")
+            self.script_id = None
+        if self._loaded is not None:
+            _kwin_scripting_call("unloadScript", [(self.plugin, "string")])
+            self._loaded = None
+
+
+# --------------------------------------------------------------------------
+#  Process tree (for the pid based matching)
+# --------------------------------------------------------------------------
+def _descendant_pids(pid):
+    """PIDs of the process AND its children (best effort via /proc), so
+    apps that hand their window to a child process are still found."""
+    pids = {int(pid)}
+    try:
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open("/proc/%s/stat" % name, "r", encoding="utf-8",
+                          errors="replace") as handle:
+                    fields = handle.read().rsplit(") ", 1)[-1].split()
+                ppid = int(fields[1])
+            except (OSError, IndexError, ValueError):
+                continue
+            if ppid in pids:
+                pids.add(int(name))
+    except OSError:
+        pass
+    return pids
+
+
+# --------------------------------------------------------------------------
+#  The classic tool based fallbacks (non-KDE desktops)
+# --------------------------------------------------------------------------
+def _windows_by_pid(pid):
+    """All window ids of a process and its children.
+
+    xdotool matches only the exact PID and needs X11; wmctrl -lp prints
+    the PID column, so it works for the whole process tree as well;
+    kdotool brings the same to KDE Wayland sessions (the KWin enforcer
+    above makes it unnecessary there, but it stays as a fallback)."""
+    pids = _descendant_pids(pid)
+    if have("xdotool"):
+        ids = []
+        for single in pids:
+            out = _run(["xdotool", "search", "--pid", str(single)])
+            if out is None:
+                continue
+            for line in out.stdout.splitlines():
+                line = line.strip()
+                if line.isdigit():
+                    ids.append(line)
+        if ids:
+            return ids
+    if have("wmctrl"):
+        out = _run(["wmctrl", "-lp"])
+        if out is not None:
+            ids = [line.split()[0] for line in out.stdout.splitlines()
+                   if len(line.split()) > 2 and line.split()[2].isdigit()
+                   and int(line.split()[2]) in pids]
+            if ids:
+                return ids
+    if have("kdotool"):
+        ids = []
+        for single in pids:
+            out = _run(["kdotool", "search", "--pid", str(single)])
+            if out is None:
+                continue
+            for line in out.stdout.splitlines():
+                line = line.strip()
+                if line.isdigit():
+                    ids.append(line)
+        if ids:
+            return ids
+    return []
+
+
+def _minimize(wid):
+    if have("xdotool"):
+        _run(["xdotool", "windowminimize", wid])
+    elif have("wmctrl"):
+        _run(["wmctrl", "-i", "-r", wid, "-b", "add,hidden"])
+    elif have("kdotool"):
+        _run(["kdotool", "windowminimize", str(wid)])
+
+
+def _unmap(wid):
+    if have("xdotool"):
+        _run(["xdotool", "windowunmap", wid])
+
+
+# --------------------------------------------------------------------------
+#  The three start modes
+# --------------------------------------------------------------------------
+def _watch_child(child, deadline, on_tick):
+    """Runs on_tick(child.pid) every POLL_INTERVAL until the child exits
+    or the deadline passes."""
+    while time.time() < deadline and child.poll() is None:
+        try:
+            on_tick(child.pid)
+        except Exception:  # noqa: BLE001 - a missed poll is harmless
+            pass
+        time.sleep(POLL_INTERVAL)
+
+
+def mode_minimized(argv):
+    """Starts the app and keeps it out of sight - Windows style: the
+    window exists, but it starts minimized to the taskbar/dock.
+
+    1. the app's own start-hidden flag gets appended (KNOWN_HIDDEN_FLAGS)
+       - the enforcer still watches, an ignored flag cannot open a window;
+    2. KDE sessions: the KWin window enforcer (no external tool);
+    3. other desktops: xdotool / wmctrl / kdotool when installed."""
+    if _native_hidden_flag(argv):
+        log("minimized mode: the app's own start-hidden flag is appended "
+            "(the window enforcer still watches).")
+    argv = _argv_with_native_flag(argv)
+    child = subprocess.Popen(argv)
+    keys = _class_keys(argv)
+
+    global _ACTIVE_ENFORCER
+    enforcer = KWinEnforcer()
+    _ACTIVE_ENFORCER = enforcer
+    if enforcer.start(_descendant_pids(child.pid), keys):
+        log("minimized mode: KWin window enforcer active (pid + class match).")
+        deadline = time.time() + WATCH_SECONDS_MINIMIZED
+        last_pids = None
+
+        def tick(pid):
+            nonlocal last_pids
+            pids = _descendant_pids(pid)
+            if pids != last_pids:
+                # the app spawned children meanwhile - update the script
+                # so their windows are caught too.
+                enforcer.update(pids, keys)
+                last_pids = pids
+
+        try:
+            _watch_child(child, deadline, tick)
+        finally:
+            enforcer.stop()
+        sys.exit(0)
+    reason = enforcer.unusable_reason or "KWin scripting not usable"
+
+    if not (have("xdotool") or have("wmctrl") or have("kdotool")):
+        note = ("minimized mode could not be enforced (%s). The tools "
+                "xdotool (X11) / kdotool (KDE Wayland) are not installed "
+                "either. Apps with their own start-hidden flag still work; "
+                "everything else starts normal." % reason)
+        if os.environ.get("WAYLAND_DISPLAY"):
+            note += (" On non-KDE Wayland desktops generic minimizing is "
+                     "technically impossible - the app's own flag is the "
+                     "only way there.")
+        log(note + " Starting normal instead.")
+        sys.exit(child.returncode if child.poll() is not None else 0)
+
+    log("minimized mode: falling back to window tools (xdotool/wmctrl/kdotool).")
+    handled = set()
+    deadline = time.time() + WATCH_SECONDS_MINIMIZED
+
+    def tick(pid):
+        for wid in _windows_by_pid(pid):
+            if wid not in handled:
+                handled.add(wid)
+                _minimize(wid)
+
+    _watch_child(child, deadline, tick)
+    sys.exit(0)
+
+
+def mode_headless(argv):
+    """Runs the app WITHOUT a visible window.
+
+    With Xvfb the whole application lives on an invisible display (it
+    runs completely normal - files, ports, tray-less background work).
+    Without Xvfb: the app's own start-hidden flag, then the minimized
+    enforcer ('at least out of sight' - a taskbar entry instead of a
+    window), then a normal start with a hint."""
+    if have("xvfb-run"):
+        command = ["xvfb-run", "-a", "-s", "-screen 0 1280x800x24"] + list(argv)
+        sys.exit(subprocess.run(command).returncode)
+    flag = _native_hidden_flag(argv)
+    if flag:
+        log("headless mode: using the app's own flag '%s' (tray only)." % flag)
+        os.execvp(argv[0], list(argv) + [flag])
+    child = subprocess.Popen(argv)
+    keys = _class_keys(argv)
+    global _ACTIVE_ENFORCER
+    enforcer = KWinEnforcer()
+    _ACTIVE_ENFORCER = enforcer
+    if enforcer.start(_descendant_pids(child.pid), keys):
+        log("headless mode without Xvfb: windows are kept minimized "
+            "(best effort - no Xvfb installed).")
+        deadline = time.time() + WATCH_SECONDS_MINIMIZED
+
+        def tick(pid):
+            enforcer.update(_descendant_pids(pid), keys)
+
+        try:
+            _watch_child(child, deadline, tick)
+        finally:
+            enforcer.stop()
+        sys.exit(0)
+    if have("xdotool"):
+        log("headless mode without Xvfb: windows are unmapped (best effort).")
+        handled = set()
+        deadline = time.time() + WATCH_SECONDS_MINIMIZED
+
+        def tick_x11(pid):
+            for wid in _windows_by_pid(pid):
+                if wid not in handled:
+                    handled.add(wid)
+                    _unmap(wid)
+
+        _watch_child(child, deadline, tick_x11)
+        sys.exit(0)
+    log("headless mode needs Xvfb (best) or a way to hide windows - "
+        "starting normal instead.")
+    sys.exit(child.returncode if child.poll() is not None else 0)
+
+
+_ACTIVE_ENFORCER = None
+
+
+def _shutdown_enforcer():
+    """Safety net: unload the KWin script even on signal-driven exits."""
+    if _ACTIVE_ENFORCER is not None:
+        _ACTIVE_ENFORCER.stop()
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="autostart-launcher",
+        description="Start modes of the Autostart Manager (normal, minimized, headless).",
+    )
+    parser.add_argument("--mode", choices=("normal", "minimized", "headless"), default="normal")
+    parser.add_argument("command", nargs=argparse.REMAINDER,
+                        help="the command with its arguments (after '--')")
+    args = parser.parse_args()
+
+    # A friendly shutdown unloads the KWin script in every path
+    # (SystemExit unwinds through the finally blocks, atexit catches
+    # everything else).
+    signal.signal(signal.SIGTERM, lambda *_a: sys.exit(0))
+    signal.signal(signal.SIGINT, lambda *_a: sys.exit(0))
+    atexit.register(_shutdown_enforcer)
+
+    argv = [part for part in args.command if part != "--"]
+    if not argv:
+        parser.print_help()
+        return 1
+
+    if args.mode == "minimized":
+        mode_minimized(argv)
+    if args.mode == "headless":
+        mode_headless(argv)
+    os.execvp(argv[0], argv)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
