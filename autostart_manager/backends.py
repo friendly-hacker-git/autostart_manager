@@ -231,6 +231,32 @@ def _desktop_entry(path, scope, cfg):
     return entry
 
 
+def _defuse_disabled_backups(directory):
+    """Repairs backups from older versions: renamed-away external
+    entries (".disabled-by-autostart-manager-*") still started at login
+    on systemd systems, because the xdg-autostart generator and Plasma's
+    ksmserver ignore the missing ".desktop" suffix. Every such file gets
+    Hidden=true written into it - exactly the state the user chose when
+    removing the entry. Files that cannot be written (permissions) are
+    left untouched."""
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    for name in names:
+        if ".disabled-by-autostart-manager-" not in name:
+            continue
+        path = os.path.join(directory, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            if 'Hidden=true' in read_text(path):
+                continue
+            set_desktop_enabled(path, False)
+        except OSError:
+            continue
+
+
 def scan_xdg(cfg, include_external=False):
     entries = []
     for directory, scope in (
@@ -239,6 +265,7 @@ def scan_xdg(cfg, include_external=False):
     ):
         if not os.path.isdir(directory):
             continue
+        _defuse_disabled_backups(directory)
         try:
             names = sorted(os.listdir(directory))
         except OSError:
@@ -379,6 +406,18 @@ def remove_xdg(cfg, entry, ui=None):
             os.replace(path, backup)
         except OSError as exc:
             raise BackendError("Cannot move %s: %s" % (path, exc))
+        # Renaming alone does NOT defuse the entry: the systemd
+        # xdg-autostart-generator and Plasma's ksmserver started such
+        # renamed files anyway (proven on Ubuntu 26.04 / Plasma 6 - a
+        # "removed" RustDesk entry kept starting at every login and even
+        # double-started). Hidden=true switches the file off for BOTH
+        # starters; the backup stays for manual restoration (rename it
+        # back, the entry then shows up as disabled and can be enabled
+        # again from the manager).
+        try:
+            set_desktop_enabled(backup, False)
+        except OSError:
+            pass
         _ok(ui, "External desktop entry disabled (kept at %s)" % backup)
         return
     _say(ui, "Deleting %s" % path)

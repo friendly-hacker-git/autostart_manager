@@ -67,6 +67,13 @@ EOF
     find "$STAGE" -type d -exec chmod 0755 {} +
     find "$STAGE/usr/lib/autostart-manager" -type f -exec chmod 0644 {} +
     chmod 0755 "$STAGE/usr/lib/autostart-manager/autostart"
+    # The launch helper MUST stay executable: XDG autostart entries call
+    # it ("launch --mode minimized -- real command"). The blanket 0644
+    # above flattened it in every package up to 1.6.0 - the entries
+    # failed with "Permission denied" at every login (user report
+    # 2026-12-31: minimized starts "never worked", RustDesk seemed to
+    # start on its own).
+    chmod 0755 "$STAGE/usr/lib/autostart-manager/autostart_manager/launch"
 }
 
 build_deb() {
