@@ -66,6 +66,17 @@ fallback language for a future translation layer.
   launch helper loads a small window-manager script over D-Bus that
   minimizes the app's windows the moment they appear - no external tool,
   no manual extra arguments. Details in the start modes table below.
+- **Fixed in 1.6.1 (packages):** the launch helper lost its executable
+  bit inside the packages, so every "start mode" entry died with
+  "Permission denied" at login - minimized starts seemed to "never
+  work". The packages now ship it executable again.
+- **Fixed in 1.6.1 (removing external entries):** removing an EXTERNAL
+  entry only renamed its file away. On systemd desktops the
+  xdg-autostart generator and Plasma's ksmserver started the renamed
+  file anyway (a "removed" RustDesk entry kept starting at every login,
+  even twice). Removed entries now get `Hidden=true` written into the
+  backup - that switches them off for BOTH starters - and every scan
+  defuses leftovers from older versions the same way.
 - Add a program or script with a guided wizard.
 - Pick an installed program from the application menu or from `PATH`.
 - Enable, disable and remove entries (with confirmation).
