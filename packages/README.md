@@ -72,6 +72,7 @@ Every distribution can also use the source installer:
 sudo ./install.sh
 ```
 
-Requires Python 3.6 or newer. The program uses only the standard library.
+Requires Python 3.6 or newer and GTK 3 with PyGObject (`python3` >= 3.6,
+`python3-gi`, `gir1.2-gtk-3.0`; optional `systemd` or `cron` for entries).
 
 Made with Open Code (AI) for the world.

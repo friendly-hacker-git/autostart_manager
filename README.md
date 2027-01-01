@@ -17,23 +17,23 @@ Made with Open Code (AI) for the world
 *To copy and improve this program just for yourself is fine too but egoistic.*
 
 
-Do you come from Windows and know the autostart management funktion in the task manager
-of windows pro but miss it on linux?
-You want to check all the autostart programms loaded by your system to maybe even make it
+Do you come from Windows and know the autostart management function in the task manager
+of Windows pro but miss it on Linux?
+You want to check all the autostart programs loaded by your system to maybe even make it
 bootup even faster?
-Do you come from linux and miss the autostart management tool from KDE on another linux
-distribution or linux system without KDE?
-Do you want to setup a linux server headless (so without a GUI but with terminal only) and
+Do you come from Linux and miss the autostart management tool from KDE on another Linux
+distribution or Linux system without KDE?
+Do you want to setup a Linux server headless (so without a GUI but with terminal only) and
 don't know how to configure your autostart programs? Do you maybe especially have problems
 with this on your RaspberryPi?
 
-You search the internet and find a lot of annoying work arounds that work but are not beginner
+You search the internet and find a lot of annoying workarounds that work but are not beginner
 friendly or don't even work at all?
 
 
 Well, search no longer!
 This tool makes things easy for you and can be used even by beginners!
-*Even by those who do their first steps into headless builds and their own linux servers!*
+*Even by those who do their first steps into headless builds and their own Linux servers!*
 
 
 
@@ -64,7 +64,7 @@ fallback language for a future translation layer.
 - **Enforced window behaviour (new, 1.6.0):** "Start minimized" now
   really minimizes - like Windows. On KDE (KWin, X11 AND Wayland) the
   launch helper loads a small window-manager script over D-Bus that
-  minimizes the app's windows the moment they appear - no external tool,
+  minimizes the app's Windows the moment they appear - no external tool,
   no manual extra arguments. Details in the start modes table below.
 - **Fixed in 1.6.1 (packages):** the launch helper lost its executable
   bit inside the packages, so every "start mode" entry died with
@@ -120,8 +120,8 @@ Desktop (XDG) entries can start an application in one of three modes -
 | Mode | Behaviour |
 | --- | --- |
 | `normal` | The application starts exactly as always. |
-| `minimized` | The application starts out of sight - the way Windows treats "start minimized": a window is created but goes straight to the taskbar/dock. **Enforced (new, 1.6.0):** on KDE (KWin, X11 and Wayland) the launch helper minimizes the app's windows through the window manager itself - no external tool needed. Apps with their own start-hidden flag still get it appended (RustDesk `--tray`, Signal `--start-in-tray`, Telegram `-startintray`, Nextcloud `--background`) AND the enforcer watches on top, so a flag the app ignores at autostart cannot open a window. Other desktops: `xdotool`/`wmctrl` (X11) or `kdotool` (KDE Wayland), when installed; on non-KDE Wayland only the app's own flag can work (technical limit of Wayland). |
-| `headless` | The application runs WITHOUT showing any window: inside a virtual X server (`xvfb-run`, when Xvfb is installed - the program itself runs completely normal on an invisible display). Without Xvfb its windows are unmapped right after they appear (best effort via xdotool); as a last fallback the app's own start-hidden flag is used (tray only). |
+| `minimized` | The application starts out of sight - the way Windows treats "start minimized": a window is created but goes straight to the taskbar/dock. **Enforced (new, 1.6.0):** on KDE (KWin, X11 and Wayland) the launch helper minimizes the app's Windows through the window manager itself - no external tool needed. Apps with their own start-hidden flag still get it appended (RustDesk `--tray`, Signal `--start-in-tray`, Telegram `-startintray`, Nextcloud `--background`) AND the enforcer watches on top, so a flag the app ignores at autostart cannot open a window. Other desktops: `xdotool`/`wmctrl` (X11) or `kdotool` (KDE Wayland), when installed; on non-KDE Wayland only the app's own flag can work (technical limit of Wayland). |
+| `headless` | The application runs WITHOUT showing any window: inside a virtual X server (`xvfb-run`, when Xvfb is installed - the program itself runs completely normal on an invisible display). Without Xvfb its Windows are unmapped right after they appear (best effort via xdotool); as a last fallback the app's own start-hidden flag is used (tray only). |
 
 Notes:
 - These modes ONLY apply to entries the Autostart Manager starts at login.
@@ -140,7 +140,7 @@ Notes:
 - **Improved in 1.5.0 (RustDesk case):** on KDE Wayland, `xdotool` and
   `wmctrl` cannot work at all - for apps with their own start-hidden flag
   (see table above) the flag is used instead, so `minimized` now really
-  minimizes them. Flatpak windows never belong to the `flatpak` process,
+  minimizes them. Flatpak Windows never belong to the `flatpak` process,
   so generic window searches now follow child processes and match the
   app id. A double start (the app's own autostart entry plus one created
   here) is warned about when adding and reported by the health check.

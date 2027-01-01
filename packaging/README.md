@@ -49,10 +49,10 @@ BSDTAR=/path/to/bsdtar RPMBUILD=/path/to/rpmbuild ./packaging/build.sh
 
 ```text
 packages/
-├── Autostart Manager Debian.deb
-├── Autostart Manager Ubuntu.deb
-├── Autostart Manager Fedora.rpm
-├── Autostart Manager Arch.pkg.tar.zst
+├── Autostart_Manager_Debian.deb
+├── Autostart_Manager_Ubuntu.deb
+├── Autostart_Manager_Fedora.rpm
+├── Autostart_Manager_Arch.pkg.tar.zst
 ├── README.md
 ├── LICENSE
 └── SHA256SUMS
