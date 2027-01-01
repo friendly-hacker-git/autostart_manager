@@ -37,6 +37,29 @@ Then run:
 autostart
 ```
 
+## Recommendation: turn off Plasma's session restore
+
+On **KDE Plasma** we recommend turning **session restore**
+("Sitzungswiederherstellung") off in **System Settings > Startup and Shutdown >
+Desktop Session** (`Arbeitsflächen-Sitzung` -> **Start with an empty session** /
+`Mit leerer Sitzung starten`). Otherwise Plasma's session restore can launch
+programs that were open at logout a second time next to Autostart Manager's
+entries (**double starts**).
+
+The package prints this recommendation on fresh install, `sudo ./install.sh`
+asks in the terminal when session restore is active, and the GTK window asks
+once on first start (or via its **Session restore** button). You can run the
+check and prompt anytime yourself:
+
+```bash
+autostart session-restore            # interactive prompt when active
+autostart session-restore --disable  # turn session restore off now
+autostart session-restore --enable   # restore Plasma's default
+```
+
+If session restore is turned off this way, the previous `ksmserverrc` is backed
+up next to it as `ksmserverrc.autostart-manager.bak`.
+
 ## Remove
 
 ```bash

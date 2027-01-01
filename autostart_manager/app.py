@@ -11,6 +11,7 @@ import sys
 from . import backends
 from . import config
 from . import model
+from . import plasma_session
 from . import programs
 from . import sysinfo
 from . import ui
@@ -82,6 +83,7 @@ COMMANDS = [
     ("check", "Check targets, links and duplicates again"),
     ("programs [FILTER]", "List installed programs"),
     ("about", "Version, license and project information"),
+    ("session-restore", "KDE Plasma session restore: recommendation, check or turn off"),
     ("clear", "Clear the screen"),
     ("help", "Show this command list"),
     ("quit", "Leave the program"),
@@ -259,6 +261,7 @@ class App(object):
     # ----------------------------------------------------------------- shell
     def shell(self):
         self.startup()
+        plasma_session.maybe_first_run_tui(self.cfg, self.ui)
         while True:
             self.ui.blank()
             try:
@@ -322,6 +325,7 @@ class App(object):
             "check": "check",
             "refresh": "check",
             "scan": "check",
+            "session_restore": "session-restore",
         }
         command = aliases.get(command, command)
         handlers = {
@@ -336,6 +340,7 @@ class App(object):
             "check": self.cmd_check,
             "programs": self.cmd_programs,
             "about": self.cmd_about,
+            "session-restore": self.cmd_session_restore,
             "clear": self.cmd_clear,
             "help": self.cmd_help,
             "quit": self.cmd_quit,
@@ -515,6 +520,23 @@ class App(object):
             "  " + self.ui.c("Made with Open Code (AI) for the world", ui.BRAND)
         )
         return 0
+
+    def cmd_session_restore(self, args):
+        options, _pos = self._parse(
+            args,
+            bool_flags={
+                "--disable": "disable",
+                "--enable": "enable",
+                "--keep": "keep",
+                "--status": "status_only",
+                "--install": "install_mode",
+            },
+            positional=False,
+        )
+        flags = ("disable", "enable", "keep")
+        if sum(1 for name in flags if options.get(name)) > 1:
+            raise UsageError("--disable, --enable and --keep cannot be combined.")
+        return plasma_session.run_tui(self.cfg, self.ui, **options)
 
     def cmd_clear(self, args):
         self.redraw()

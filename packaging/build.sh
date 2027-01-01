@@ -110,6 +110,31 @@ Description: Boot and login autostart manager (GTK window and terminal UI)
  environment and uses only the Python standard library.
 EOF
 
+    cat > "$root/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+# Made with Open Code (AI) for the world
+set -e
+
+if [ "${1:-}" = "configure" ] && [ -z "${2:-}" ]; then
+    cat <<'NOTICE' || true
+Autostart Manager: recommendation on KDE Plasma
+  To avoid DOUBLE STARTS, turn off Plasma's session restore
+  ("Sitzungswiederherstellung") in System Settings > Startup and Shutdown
+  > Desktop Session ("Arbeitsflächen-Sitzung") -> "Start with an empty session"
+  ("Mit leerer Sitzung starten"). Session restore starts programs that were
+  open at logout on its own and can start them a second time alongside
+  Autostart Manager's entries.
+  Review and apply this setting via TUI or GUI:
+    autostart session-restore            (interactive TUI prompt)
+    autostart session-restore --disable  (turn off immediately)
+  The GTK window also asks once on first start and has a "Session restore" button.
+NOTICE
+fi
+
+exit 0
+EOF
+    chmod 0755 "$root/DEBIAN/postinst"
+
     (
         cd "$root"
         find . -type f ! -path './DEBIAN/*' -printf '%P\0' | sort -z | xargs -0 md5sum > DEBIAN/md5sums
@@ -153,6 +178,30 @@ build_arch() {
 
     rm -rf "$arch"
     cp -a "$STAGE" "$arch"
+
+    cat > "$arch/.INSTALL" <<'EOF'
+# Made with Open Code (AI) for the world
+post_install() {
+    cat <<'NOTICE' || true
+Autostart Manager: recommendation on KDE Plasma
+  To avoid DOUBLE STARTS, turn off Plasma's session restore
+  ("Sitzungswiederherstellung") in System Settings > Startup and Shutdown
+  > Desktop Session ("Arbeitsflächen-Sitzung") -> "Start with an empty session"
+  ("Mit leerer Sitzung starten"). Session restore starts programs that were
+  open at logout on its own and can start them a second time alongside
+  Autostart Manager's entries.
+  Review and apply this setting via TUI or GUI:
+    autostart session-restore            (interactive TUI prompt)
+    autostart session-restore --disable  (turn off immediately)
+  The GTK window also asks once on first start and has a "Session restore" button.
+NOTICE
+}
+
+post_upgrade() {
+    :
+}
+EOF
+
     installed_size="$(find "$arch" -type f -printf '%s\n' | awk '{s+=$1} END {print s+0}')"
     builddate="$(date +%s)"
 
@@ -192,7 +241,7 @@ options = !strip
 options = !debug
 EOF
 
-    chmod 0644 "$arch/.PKGINFO" "$arch/.BUILDINFO"
+    chmod 0644 "$arch/.PKGINFO" "$arch/.BUILDINFO" "$arch/.INSTALL"
 
     "$BSDTAR" -cf - --format=mtree \
         --uid 0 --gid 0 --uname root --gname root \

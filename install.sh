@@ -101,3 +101,34 @@ chmod 0644 "$APPSDIR/autostart-manager.desktop"
 printf 'Installed %s to %s.\n' "$APP" "$PREFIX"
 printf 'Run: autostart\n'
 printf 'Menu entry: %s/autostart-manager.desktop\n' "$PREFIX/share/applications"
+
+# KDE Plasma session restore recommendation:
+# Interactive terminal installs ask via the TUI prompt when session restore is
+# currently active. Non-interactive installs only print the recommendation and
+# never prompt or touch user settings. Package staging (DESTDIR) skips it.
+if [ -z "$DESTDIR" ]; then
+    HELPER="$LIBDIR/autostart"
+    if [ -t 0 ] && [ -t 1 ]; then
+        INVOKING_HOME="${AUTOSTART_HOME:-}"
+        if [ -z "$INVOKING_HOME" ] && [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ] && command -v runuser >/dev/null 2>&1; then
+            INVOKING_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6)"
+        fi
+        if [ -n "$INVOKING_HOME" ] && [ -d "$INVOKING_HOME" ]; then
+            runuser -u "$SUDO_USER" -- env HOME="$INVOKING_HOME" XDG_CONFIG_HOME="$INVOKING_HOME/.config" SUDO_USER="" \
+                "$HELPER" session-restore --install || true
+        else
+            "$HELPER" session-restore --install || true
+        fi
+    else
+        cat <<'EOF'
+
+Recommendation: turn off KDE Plasma's session restore ("Sitzungswiederherstellung")
+to avoid double starts (System Settings > Startup and Shutdown > Desktop Session
+-> "Start with an empty session" / "Mit leerer Sitzung starten").
+To let Autostart Manager check and apply this for you, run:
+  autostart session-restore            (interactive TUI prompt)
+  autostart session-restore --disable  (turn off immediately)
+  autostart --gui                      (GTK window: asks once on first start)
+EOF
+    fi
+fi

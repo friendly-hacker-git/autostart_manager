@@ -140,10 +140,10 @@ class LaunchHelperTests(unittest.TestCase):
 
     def test_native_flag_appended_and_not_duplicated(self):
         argv = self.launch._argv_with_native_flag(
-            ["/usr/bin/flatpak", "run", "com.rustdesk.RustDesk"])
-        self.assertEqual(argv[-1], "--tray")
+            ["/usr/bin/flatpak", "run", "org.signal.Signal"])
+        self.assertEqual(argv[-1], "--start-in-tray")
         again = self.launch._argv_with_native_flag(argv)
-        self.assertEqual(argv.count("--tray"), 1)
+        self.assertEqual(argv.count("--start-in-tray"), 1)
         self.assertEqual(again, argv)
 
     def test_kwin_script_source(self):
@@ -173,8 +173,9 @@ class LaunchHelperTests(unittest.TestCase):
         self.assertEqual(enforcer.unusable_reason, "nothing to watch")
 
     def test_modes_still_known(self):
-        self.assertEqual(self.launch.KNOWN_HIDDEN_FLAGS.get("rustdesk"), "--tray")
-        self.assertEqual(self.launch.KNOWN_HIDDEN_FLAGS.get("com.rustdesk.rustdesk"), "--tray")
+        self.assertEqual(self.launch.KNOWN_HIDDEN_FLAGS.get("signal"), "--start-in-tray")
+        self.assertNotIn("rustdesk", self.launch.KNOWN_HIDDEN_FLAGS)
+        self.assertNotIn("com.rustdesk.rustdesk", self.launch.KNOWN_HIDDEN_FLAGS)
 
 
 if __name__ == "__main__":

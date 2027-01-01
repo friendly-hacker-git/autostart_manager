@@ -10,7 +10,7 @@ application in one of three modes. This helper implements them:
                        treats "start minimized": a window IS created,
                        but it goes straight to the taskbar/dock. How:
                        1. apps with their OWN start-hidden flag
-                          (KNOWN_HIDDEN_FLAGS, e.g. 'rustdesk --tray')
+                          (KNOWN_HIDDEN_FLAGS, e.g. 'signal --start-in-tray')
                           get that flag appended - and the enforcer
                           below STILL watches, so a flag that the app
                           ignores at autostart cannot open a window.
@@ -60,9 +60,14 @@ POLL_INTERVAL = 0.5
 # if the app ignores its own flag at autostart, the window gets
 # minimized anyway. Lower-case keys; matched against the program
 # basename and the Flatpak/Snap app id.
+# RustDesk is deliberately NOT in this list: its --tray flag does NOT start
+# a minimized window, it starts only the tray icon as a passive companion
+# to an already running RustDesk server daemon. Started alone with --tray,
+# RustDesk never connects to its rendezvous server and cannot accept
+# incoming connections until the user clicks "Open" in the tray menu.
+# RustDesk therefore starts normally here and the window enforcer (or the
+# window tools) minimizes its window instead.
 KNOWN_HIDDEN_FLAGS = {
-    "rustdesk": "--tray",
-    "com.rustdesk.rustdesk": "--tray",
     "signal": "--start-in-tray",
     "signal-desktop": "--start-in-tray",
     "org.signal.signal": "--start-in-tray",
@@ -275,10 +280,56 @@ function matchesClass(w) {
 function minimizeIfOurs(w) {
     try { if (matchesPid(w) || matchesClass(w)) { w.minimized = true; } } catch (e) {}
 }
+// Setting minimized = true the instant a window appears is often undone
+// by the desktop, Plasma's session restore or the app itself long after
+// the window has mapped (observed live at ~8-10 s into a Plasma login).
+// Matching windows are therefore re-minimized on every timer pass for as
+// long as this script is loaded - the launcher unloads it when its watch
+// window ends (one minute), so opening the app yourself afterwards works
+// normally. Closed windows and non-matching windows are dropped.
+var tracked = [];
+var timer = null;
+function runPass() {
+    for (var i = tracked.length - 1; i >= 0; i--) {
+        var e = tracked[i];
+        e.ticks++;
+        try {
+            if (!e.matched) {
+                if (matchesPid(e.win) || matchesClass(e.win)) {
+                    e.matched = true;
+                } else if (e.ticks > 40) {
+                    tracked.splice(i, 1);
+                    continue;
+                } else {
+                    continue;
+                }
+            }
+            if (!e.win.minimized) { e.win.minimized = true; }
+        } catch (err) {
+            tracked.splice(i, 1);
+        }
+    }
+}
+function track(w) {
+    if (!w) return;
+    minimizeIfOurs(w);
+    if (!timer) return;
+    for (var i = 0; i < tracked.length; i++) {
+        if (tracked[i].win === w) return;
+    }
+    tracked.push({win: w, matched: false, ticks: 0});
+}
+if (typeof QTimer !== "undefined") {
+    timer = new QTimer();
+    timer.interval = 400;
+    timer.repeat = true;
+    timer.timeout.connect(runPass);
+    timer.start();
+}
 var wins = (typeof workspace.windowList === "function") ? workspace.windowList() : workspace.clientList();
-for (var i = 0; i < wins.length; i++) { minimizeIfOurs(wins[i]); }
-if (typeof workspace.windowAdded !== "undefined") { workspace.windowAdded.connect(minimizeIfOurs); }
-if (typeof workspace.clientAdded !== "undefined") { workspace.clientAdded.connect(minimizeIfOurs); }
+for (var i = 0; i < wins.length; i++) { track(wins[i]); }
+if (typeof workspace.windowAdded !== "undefined") { workspace.windowAdded.connect(track); }
+if (typeof workspace.clientAdded !== "undefined") { workspace.clientAdded.connect(track); }
 """
 
 
@@ -370,6 +421,7 @@ def _descendant_pids(pid):
     """PIDs of the process AND its children (best effort via /proc), so
     apps that hand their window to a child process are still found."""
     pids = {int(pid)}
+    parents = {}
     try:
         for name in os.listdir("/proc"):
             if not name.isdigit():
@@ -378,13 +430,18 @@ def _descendant_pids(pid):
                 with open("/proc/%s/stat" % name, "r", encoding="utf-8",
                           errors="replace") as handle:
                     fields = handle.read().rsplit(") ", 1)[-1].split()
-                ppid = int(fields[1])
+                parents[int(name)] = int(fields[1])
             except (OSError, IndexError, ValueError):
                 continue
-            if ppid in pids:
-                pids.add(int(name))
     except OSError:
-        pass
+        return pids
+    changed = True
+    while changed:
+        changed = False
+        for child_pid, parent_pid in parents.items():
+            if parent_pid in pids and child_pid not in pids:
+                pids.add(child_pid)
+                changed = True
     return pids
 
 

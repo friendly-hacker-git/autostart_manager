@@ -16,7 +16,7 @@ import sys
 
 APP_NAME = "Autostart Manager"
 APP_COMMAND = "autostart"
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.6.2"
 APP_TAGLINE = "Boot and login autostart control for Debian and Raspberry Pi OS"
 LICENSE_NAME = "CC0 1.0 Universal"
 BRANDING = "Made with Open Code (AI) for the world"

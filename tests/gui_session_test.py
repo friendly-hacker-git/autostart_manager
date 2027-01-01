@@ -70,7 +70,7 @@ def shot(window, filename):
         print("note: no screenshot (%s)" % exc)
 
 
-from autostart_manager import gui  # noqa: E402
+from autostart_manager import gui, plasma_session  # noqa: E402
 from autostart_manager.config import Config  # noqa: E402
 
 # Every result dialog is stubbed: run() answers without showing anything.
@@ -108,6 +108,8 @@ def step_window(_):
     check("toolbar-buttons", all(b in labels for b in
           ("Add", "Edit", "Enable", "Disable", "Remove", "Details", "Refresh")), str(labels))
     check("system-view-button", "System view (admin)" in labels, str(labels))
+    if plasma_session.session_restore_relevant(window.cfg):
+        check("session-restore-button", "Session restore" in labels, str(labels))
     columns = [column.get_title() for column in window.tree.get_columns()]
     check("tree-columns", columns == ["Name", "Mechanism", "State", "Health", "Command"], str(columns))
     shot(window, "am-gui-main.png")
@@ -307,6 +309,56 @@ def step_toggle_and_remove(_):
     return False
 
 
+def step_session_restore(_):
+    cfg = window.cfg
+    check("session-restore-sandbox-home", cfg.home.startswith(SANDBOX), cfg.home)
+    check("session-restore-sandbox-guard", not plasma_session.should_auto_prompt(cfg))
+    kpath = plasma_session.ksmserverrc_path(cfg)
+    os.makedirs(os.path.dirname(kpath), exist_ok=True)
+    with open(kpath, "w", encoding="utf-8") as handle:
+        handle.write("[General]\nloginMode=restorePreviousLogout\n[LegacySession]\ncount=1\ncommand1=rustdesk\n")
+    for extra in (kpath + plasma_session.BACKUP_SUFFIX, plasma_session.choice_path(cfg)):
+        if os.path.exists(extra):
+            os.unlink(extra)
+
+    # Automatic first-run helper must not fire in the AUTOSTART_HOME sandbox.
+    gui._first_run_session_restore(window, False)
+    check("session-restore-no-auto-in-sandbox",
+          plasma_session.is_session_restore_active(cfg))
+
+    # Click the toolbar button handler -> stubbed dialog answers OK (turn off).
+    window.on_session_restore(None)
+    text = open(kpath, encoding="utf-8").read()
+    check("session-restore-gui-disabled", "loginMode=emptySession" in text)
+    check("session-restore-gui-keeps-groups", "command1=rustdesk" in text)
+    backup = kpath + plasma_session.BACKUP_SUFFIX
+    check("session-restore-gui-backup",
+          os.path.isfile(backup) and "restorePreviousLogout" in open(backup, encoding="utf-8").read())
+    check("session-restore-gui-choice-saved",
+          plasma_session.read_choice(cfg) == "disabled")
+
+    # Keep path: dialog answers CANCEL -> setting stays unchanged, choice kept.
+    with open(kpath, "w", encoding="utf-8") as handle:
+        handle.write("[General]\nloginMode=restoreSavedSession\n")
+    ORIG = gui.Gtk.MessageDialog
+
+    def cancel_dialog(*args, **kwargs):
+        d = ORIG(*args, **kwargs)
+        d.run = lambda: Gtk.ResponseType.CANCEL
+        return d
+
+    gui.Gtk.MessageDialog = cancel_dialog
+    try:
+        window.on_session_restore(None)
+    finally:
+        gui.Gtk.MessageDialog = _auto_dialog
+    check("session-restore-gui-keep-unchanged",
+          plasma_session.read_login_mode(cfg) == "restoreSavedSession")
+    check("session-restore-gui-keep-remembered",
+          plasma_session.read_choice(cfg) == "keep")
+    return False
+
+
 def step_finish(_):
     gui.Gtk.MessageDialog = ORIGINAL_MESSAGE_DIALOG
     print()
@@ -319,8 +371,8 @@ def step_finish(_):
 
 
 for index, step in enumerate((step_window, step_add_dialog, step_add_entry,
-                              step_edit_entry, step_search, step_toggle_and_remove,
-                              step_finish)):
+                              step_edit_entry, step_search, step_session_restore,
+                              step_toggle_and_remove, step_finish)):
     GLib.timeout_add(400 * (index + 1), step, None)
 
 Gtk.main()

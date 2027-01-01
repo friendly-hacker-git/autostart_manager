@@ -75,8 +75,13 @@ that constant, then rebuild all four packages.
 | `/usr/lib/autostart-manager/autostart_manager/` | Python package |
 | `/usr/share/doc/autostart-manager/` | README, license, copyright |
 
-The package has no maintainer scripts and no background service. The program
-is started on demand.
+The package has no background service; the program is started on demand.
+A small informational install script (`DEBIAN/postinst`, RPM `%post`, Arch
+`.INSTALL`) prints the KDE Plasma session restore recommendation on fresh
+installs only. It never prompts, never reads stdin and never modifies any
+user's configuration. The interactive prompt runs afterwards in the TUI
+(`autostart session-restore` or interactive shell first run) and in the GTK
+window (first-start prompt and `Session restore` button).
 
 ## The "Made with Open Code (AI)" standard
 

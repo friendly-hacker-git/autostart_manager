@@ -333,7 +333,8 @@ class StartModeTests(unittest.TestCase):
         self.assertIn("xvfb-run", text)
         self.assertIn("kdotool", text)
         self.assertIn("KNOWN_HIDDEN_FLAGS", text)
-        self.assertIn('"rustdesk": "--tray"', text)
+        self.assertIn('"signal": "--start-in-tray"', text)
+        self.assertNotIn('"rustdesk": "--tray"', text)
 
 
 class DoubleStartTests(unittest.TestCase):

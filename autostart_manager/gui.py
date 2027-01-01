@@ -29,7 +29,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
-from . import backends, config, model, programs  # noqa: E402
+from . import backends, config, model, plasma_session, programs  # noqa: E402
 from .app import run_as_choices  # noqa: E402
 
 USER_MECHANISMS = ("xdg", "systemd-user", "cron")
@@ -283,7 +283,7 @@ class AddDialog(Gtk.Dialog):
             "<small>Start modes change how the program starts on LOGIN (desktop "
             "autostart only). A manual start is never touched. 'Minimized' "
             "appends the app's own start-hidden flag when it has one (e.g. "
-            "RustDesk --tray) and ENFORCES minimized windows through the "
+            "Signal --start-in-tray) and ENFORCES minimized windows through the "
             "window manager: natively on KDE (KWin, X11 and Wayland), via "
             "xdotool/wmctrl (X11) or kdotool on other desktops.</small>")
         hint.set_line_wrap(True)
@@ -462,6 +462,109 @@ def _apply_system_theme():
         settings.set_property("gtk-application-prefer-dark-theme", True)
 
 
+def prompt_session_restore(parent, cfg):
+    """GTK 3 prompt for KDE Plasma session restore.
+
+    Asks whether to turn session restore off (recommended against double
+    starts) or keep it despite possible double starts. Records the answer
+    so the automatic first-run prompt asks at most once. Returns True only
+    when the configuration file was changed.
+    """
+    active = plasma_session.is_session_restore_active(cfg)
+    mode = plasma_session.read_login_mode(cfg)
+    title = (
+        "Turn off KDE Plasma session restore?"
+        if active else "KDE Plasma session restore"
+    )
+    kind = Gtk.MessageType.QUESTION if active else Gtk.MessageType.INFO
+    secondary = (
+        "KDE Plasma's session restore (\"Sitzungswiederherstellung\") starts programs "
+        "that were open at logout on its own. It does not recognise Autostart "
+        "Manager's entries as already started and can launch them a second time "
+        "(double starts).\n\n"
+        "Recommended setting: Start with an empty session "
+        "(\"Mit leerer Sitzung starten\") under System Settings > Startup and "
+        "Shutdown > Desktop Session (\"Arbeitsflächen-Sitzung\").\n\n"
+        "Current setting: loginMode=%s (in ksmserverrc).\n" % mode
+    )
+    if active:
+        secondary += (
+            "A backup is saved as ksmserverrc" + plasma_session.BACKUP_SUFFIX + "."
+        )
+    dialog = Gtk.MessageDialog(
+        transient_for=parent, flags=0, message_type=kind,
+        buttons=Gtk.ButtonsType.NONE, text=title,
+    )
+    dialog.format_secondary_text(secondary)
+    if active:
+        dialog.add_button("Keep session restore", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Turn off automatically (recommended)", Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+    else:
+        dialog.add_button("Keep it off", Gtk.ResponseType.CLOSE)
+        dialog.add_button("Turn back on (Plasma default)", Gtk.ResponseType.YES)
+        dialog.set_default_response(Gtk.ResponseType.CLOSE)
+    try:
+        response = dialog.run()
+    finally:
+        dialog.destroy()
+
+    if response == Gtk.ResponseType.OK and active:
+        try:
+            backup = plasma_session.disable_session_restore(cfg)
+            plasma_session.write_choice(cfg, "disabled")
+        except (OSError, config.ConfigError) as exc:
+            parent.show_message(
+                "Could not change session restore", str(exc), Gtk.MessageType.ERROR)
+            return False
+        info = "loginMode=emptySession is now set in ksmserverrc."
+        if backup:
+            info += "\nBackup of the previous configuration:\n" + backup
+        info += "\n\nAutostart Manager entries will no longer be started a second time by Plasma session restore."
+        parent.show_message("Session restore turned off", info)
+        if hasattr(parent, "status_label"):
+            parent.status_label.set_text("Session restore turned off (loginMode=emptySession).")
+        return True
+
+    if response == Gtk.ResponseType.YES and not active:
+        try:
+            backup = plasma_session.set_login_mode(cfg, plasma_session.DEFAULT_MODE)
+            plasma_session.write_choice(cfg, "keep")
+        except (OSError, config.ConfigError) as exc:
+            parent.show_message(
+                "Could not change session restore", str(exc), Gtk.MessageType.ERROR)
+            return False
+        info = "loginMode=%s (Plasma default) restored. Double starts can occur again." % (
+            plasma_session.DEFAULT_MODE)
+        if backup:
+            info += "\nBackup of the previous configuration:\n" + backup
+        parent.show_message("Session restore turned back on", info)
+        if hasattr(parent, "status_label"):
+            parent.status_label.set_text("Session restore turned back on (Plasma default).")
+        return True
+
+    if plasma_session.is_session_restore_active(cfg):
+        try:
+            plasma_session.write_choice(cfg, "keep")
+        except (OSError, config.ConfigError):
+            pass
+    if hasattr(parent, "status_label"):
+        parent.status_label.set_text("Session restore left unchanged.")
+    return False
+
+
+def _first_run_session_restore(window, root_mode):
+    if not root_mode and plasma_session.should_auto_prompt(window.cfg):
+        try:
+            prompt_session_restore(window, window.cfg)
+        except Exception as exc:  # noqa: BLE001 - never break GUI startup
+            if window.cfg.debug:
+                raise
+            window.show_message(
+                "Session restore check failed", str(exc), Gtk.MessageType.WARNING)
+    return False
+
+
 class AutostartWindow(Gtk.Window):
     def __init__(self, root_mode=False):
         Gtk.Window.__init__(self, title="Autostart Manager")
@@ -498,6 +601,14 @@ class AutostartWindow(Gtk.Window):
             button = Gtk.Button(label=label)
             button.connect("clicked", callback)
             toolbar.pack_start(button, False, False, 0)
+        if plasma_session.session_restore_relevant(self.cfg):
+            session_button = Gtk.Button(label="Session restore")
+            session_button.set_tooltip_text(
+                "KDE Plasma session restore (\"Sitzungswiederherstellung\"): "
+                "recommendation and switch against double starts."
+            )
+            session_button.connect("clicked", self.on_session_restore)
+            toolbar.pack_start(session_button, False, False, 0)
         if not self.root_mode:
             system_button = Gtk.Button(label="System view (admin)")
             system_button.set_tooltip_text(
@@ -857,6 +968,9 @@ class AutostartWindow(Gtk.Window):
                 lines.append("Hint:      %s" % issue.hint)
         self.show_message("Entry %s" % entry.id, "\n".join(lines))
 
+    def on_session_restore(self, *_args):
+        prompt_session_restore(self, self.cfg)
+
     def on_system_view(self, _button):
         code = _relaunch_as_root()
         if code is None:
@@ -922,6 +1036,7 @@ def main(root_mode=False):
     try:
         window = AutostartWindow(root_mode=root_mode)
         window.show_all()
+        GLib.idle_add(_first_run_session_restore, window, root_mode)
         Gtk.main()
     except Exception as exc:  # noqa: BLE001 - Gtk aborts on display errors
         print("The GTK window could not be opened: %s" % exc)
