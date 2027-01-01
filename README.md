@@ -77,6 +77,18 @@ fallback language for a future translation layer.
   even twice). Removed entries now get `Hidden=true` written into the
   backup - that switches them off for BOTH starters - and every scan
   defuses leftovers from older versions the same way.
+- **Fixed in 1.6.2 (RustDesk minimized autostart):** "Start minimized"
+  appended `rustdesk --tray`. RustDesk's `--tray` flag does not open a
+  minimized window - it starts only the tray icon as a companion to an
+  already running server daemon, so no connection server started and
+  incoming connections failed until you clicked "Open" in the tray menu.
+  RustDesk now starts normally (without `--tray`) and the window enforcer
+  minimizes its window on KDE, so remote access works right after login.
+  The KWin enforcer also keeps windows minimized for the whole one-minute
+  watch window after login (desktop, session restore or the app itself can
+  re-activate and un-minimize a window several seconds into startup). Once
+  that one-minute window ends, the enforcer unloads itself and leaves your
+  windows alone, so opening the app manually afterwards always works.
 - Add a program or script with a guided wizard.
 - Pick an installed program from the application menu or from `PATH`.
 - Enable, disable and remove entries (with confirmation).
@@ -120,12 +132,14 @@ Desktop (XDG) entries can start an application in one of three modes -
 | Mode | Behaviour |
 | --- | --- |
 | `normal` | The application starts exactly as always. |
-| `minimized` | The application starts out of sight - the way Windows treats "start minimized": a window is created but goes straight to the taskbar/dock. **Enforced (new, 1.6.0):** on KDE (KWin, X11 and Wayland) the launch helper minimizes the app's Windows through the window manager itself - no external tool needed. Apps with their own start-hidden flag still get it appended (RustDesk `--tray`, Signal `--start-in-tray`, Telegram `-startintray`, Nextcloud `--background`) AND the enforcer watches on top, so a flag the app ignores at autostart cannot open a window. Other desktops: `xdotool`/`wmctrl` (X11) or `kdotool` (KDE Wayland), when installed; on non-KDE Wayland only the app's own flag can work (technical limit of Wayland). |
+| `minimized` | The application starts out of sight - the way Windows treats "start minimized": a window is created but goes straight to the taskbar/dock. **Enforced (new, 1.6.0):** on KDE (KWin, X11 and Wayland) the launch helper minimizes the app's Windows through the window manager itself - no external tool needed. Apps with their own start-hidden flag still get it appended (Signal `--start-in-tray`, Telegram `-startintray`, Nextcloud `--background`) AND the enforcer watches on top, so a flag the app ignores at autostart cannot open a window. RustDesk is intentionally NOT given `--tray` (that flag skips starting the connection server) - it starts normally and its window is minimized by the enforcer (fixed in 1.6.2). Other desktops: `xdotool`/`wmctrl` (X11) or `kdotool` (KDE Wayland), when installed; on non-KDE Wayland only the app's own flag can work (technical limit of Wayland). |
 | `headless` | The application runs WITHOUT showing any window: inside a virtual X server (`xvfb-run`, when Xvfb is installed - the program itself runs completely normal on an invisible display). Without Xvfb its Windows are unmapped right after they appear (best effort via xdotool); as a last fallback the app's own start-hidden flag is used (tray only). |
 
 Notes:
 - These modes ONLY apply to entries the Autostart Manager starts at login.
-  Starting the same application MANUALLY is never touched.
+  Starting the same application MANUALLY is never touched. On KDE, minimized
+  windows are guarded against re-activation for one minute after launch and
+  left alone after that (when the enforcer unloads itself).
 - The mode lives in the entry itself: the Exec line calls the shipped
   `launch` helper (`/usr/lib/autostart-manager/launch`) with the mode flag;
   the manager unwraps it again for editing, analysis and display.
@@ -137,6 +151,37 @@ Notes:
   showed it). Every non-desktop mechanism now prints a visible note that
   the modes exist and need the login session, and the summary always
   shows the chosen mode.
+- **Recommendation: turn off Plasma's session restore ("Sitzungswiederherstellung")**
+  (we recommend **disabling** it in System Settings, because otherwise
+  programs can be started twice): Plasma's own session restore (`ksmserver` /
+  `plasma-fallback-session-restore`) also starts applications that were open
+  when you logged out - independently of autostart and of the Autostart
+  Manager. Because Plasma does not recognise Autostart Manager's
+  `autostart-manager-*.desktop` launch-wrapper entries as already started, it
+  can launch second copies alongside Autostart Manager's entries. To avoid
+  these double starts, we recommend turning session restore off in
+  **System Settings > Startup and Shutdown > Desktop Session**
+  (`Arbeitsflächen-Sitzung` / `Sitzungswiederherstellung`, option **Mit leerer
+  Sitzung starten** = *Start with an empty session*, config `loginMode=emptySession`
+  in `~/.config/ksmserverrc`). Autostart Manager also reminds you and offers
+  to apply this setting automatically (or keep session restore despite possible
+  double starts):
+  - **Installing from source (`sudo ./install.sh`):** the interactive **TUI**
+    prompts during installation when session restore is currently active
+    (non-interactive runs only print the recommendation and never touch your
+    settings).
+  - **Packages (`.deb` / `.rpm` / `.pkg.tar.zst`):** the package prints the
+    recommendation on fresh install without touching settings; afterwards you
+    are asked **once per user** on the first interactive TUI start
+    (`autostart` in a terminal) or first **GTK window** start (when session
+    restore is active and no answer was given yet). Choosing to keep it is
+    remembered, so you are never nagged again.
+  - **Anytime manually:** run `autostart session-restore` (interactive TUI
+    prompt; `--disable` turns it off immediately, `--enable` restores Plasma's
+    default, `--status` shows the state) or use the **Session restore** button
+    in the GTK window. Disabling writes `loginMode=emptySession` and keeps a
+    backup as `ksmserverrc.autostart-manager.bak` next to `ksmserverrc`
+    (ownership and other settings are preserved).
 - **Improved in 1.5.0 (RustDesk case):** on KDE Wayland, `xdotool` and
   `wmctrl` cannot work at all - for apps with their own start-hidden flag
   (see table above) the flag is used instead, so `minimized` now really
